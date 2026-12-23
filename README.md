@@ -51,15 +51,25 @@ Open <http://127.0.0.1:5050> in your browser. Press Ctrl+C to stop.
 
 ## Screenshots
 
-![Screenshot 1](screenshots/screenshot-1.png)
+### Home page
 
-![Screenshot 2](screenshots/screenshot-2.png)
+![Home page](screenshots/01%20-%20Home%20Page.png)
 
-![Screenshot 3](screenshots/screenshot-3.png)
+### Subdomains and DNS record types
 
-![Screenshot 4](screenshots/screenshot-4.png)
+![Subdomains and DNS record types](screenshots/02%20-%20Homepage%20with%20Subdomains%20and%20types%20of%20DNS%20Records.png)
 
-![Screenshot 5](screenshots/screenshot-5.png)
+### Resolution architecture of google.com
+
+![Resolution architecture of google.com](screenshots/03%20-%20Resolution%20Archtecture%20of%20Google.png)
+
+### Subdomains of google.com
+
+![Subdomains of google.com](screenshots/04%20-%20Subdomains%20of%20Google.png)
+
+### Stages of resolution
+
+![Stages of resolution](screenshots/05%20-%20Stages%20of%20Resolution.png)
 
 ## License
 
