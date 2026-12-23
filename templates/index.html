@@ -1,0 +1,148 @@
+{% macro badge(s) %}<span class="badge {{ s|tone }}">{{ s|string|replace('_',' ') }}</span>{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if result %}{{ result.display_name }} · {% endif %}DNS Mapper</title>
+<link rel="icon" href="{{ url_for('static', filename='images/icon.svg') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+<script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+</head>
+<body>
+<header>
+  <h1><a href="{{ url_for('index') }}">DNS Mapper</a></h1>
+  <form action="{{ url_for('analyze') }}" method="post" id="lookup">
+    <div class="row">
+      <label class="grow">Domain
+        <input name="domain" value="{{ form.get('domain','') }}" placeholder="example.com" maxlength="1024"
+               autocomplete="off" autocapitalize="off" spellcheck="false" autofocus></label>
+      <label>Record
+        <select name="type">{% for t in query_types %}<option{% if t == form.get('type','A') %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+      <button type="submit">Analyze</button>
+    </div>
+    <details{% if form.get('resolver') %} open{% endif %}><summary>Options</summary>
+      <div class="options">
+        <label>Resolver IP <input name="resolver" value="{{ form.get('resolver','') }}" placeholder="system default" maxlength="45"></label>
+        <label class="check"><input type="checkbox" name="intel" checked> Look up ASN and network owner (sends the resolved IPs to third-party registries)</label>
+        <label class="check"><input type="checkbox" name="subdomains"> Discover subdomains (sends the domain to crt.sh and tests 10 common names)</label>
+      </div>
+    </details>
+  </form>
+  <p id="loading" role="status" hidden><span class="spinner"></span> Querying DNS servers… <span id="elapsed">0</span> s. Unresponsive servers can take up to a minute.</p>
+</header>
+<main>
+{% if error %}<p class="notice bad" role="alert">{{ error }}</p>{% endif %}
+{% if not engine %}<p class="notice bad" role="alert">{{ install_help }}</p>{% endif %}
+
+{% if not result and not error %}
+<section class="intro">
+  <p>Enter a domain to trace how it resolves, from the root servers to the final answer. If resolution fails, the diagram shows where and why.</p>
+</section>
+{% endif %}
+
+{% if result %}
+{% set d = result.diagnostic %}
+<section class="summary {{ result.resolution_status|tone }}">
+  <h2>{{ d.headline }}</h2>
+  <p>{{ d.explanation }}</p>
+  <dl class="facts">
+    <div><dt>Status</dt><dd>{{ badge(result.resolution_status) }}</dd></div>
+    <div><dt>Response code</dt><dd>{{ result.response_code or 'none received' }}</dd></div>
+    {% if result.failure_stage_title %}<div><dt>{{ 'Determined at' if result.resolution_status == 'NODATA' else 'Failed at' }}</dt><dd>{{ result.failure_stage_title }}</dd></div>{% endif %}
+    <div><dt>Independent trace</dt><dd>{{ badge(result.trace_status) }}</dd></div>
+    <div><dt>DNSSEC validation</dt><dd>{{ badge(result.dnssec.validation) }}</dd></div>
+    <div><dt>Queries sent</dt><dd>{{ result.query_log|length }}</dd></div>
+  </dl>
+  {% if d.evidence %}<details><summary>Evidence</summary><ul>{% for e in d.evidence %}<li>{{ e }}</li>{% endfor %}{% if result.cache_note %}<li>{{ result.cache_note }}</li>{% endif %}</ul></details>{% endif %}
+  {% if d.suggestions %}<p class="muted">{{ d.suggestions|join(' ') }}</p>{% endif %}
+</section>
+{% for n in result.validation.notes %}<p class="notice idle">{{ n }}</p>{% endfor %}
+{% for w in result.warnings %}<p class="notice warn">{{ w }}</p>{% endfor %}
+
+<section class="diagrams">
+  <input type="radio" name="mode" id="m-architecture" checked><label for="m-architecture">Resolution architecture</label>
+  <input type="radio" name="mode" id="m-infrastructure"><label for="m-infrastructure">Infrastructure map</label>
+  {% for mode, name in [('architecture','DNS resolution architecture'),('infrastructure','Domain infrastructure map')] %}
+  <div class="pane" id="p-{{ mode }}">
+    <div class="tools">
+      <span class="zoom"><button type="button" data-zoom="out" aria-label="Zoom out">−</button><button type="button" data-zoom="fit">Fit</button><button type="button" data-zoom="in" aria-label="Zoom in">+</button></span>
+      <a href="{{ url_for('diagram', result_id=result.id, mode=mode, fmt='svg') }}" target="_blank" rel="noopener">Full size</a>
+      <span class="downloads">Download
+      {% for f in ['png','svg','pdf'] %}<a href="{{ url_for('diagram', result_id=result.id, mode=mode, fmt=f, download=1) }}">{{ f|upper }}</a>{% endfor %}
+      <a href="{{ url_for('export_json', result_id=result.id) }}">JSON report</a></span>
+    </div>
+    <div class="canvas" tabindex="0"><img src="{{ url_for('diagram', result_id=result.id, mode=mode, fmt='svg') }}" alt="{{ name }} for {{ result.display_name }}: {{ d.headline }}"></div>
+  </div>
+  {% endfor %}
+</section>
+
+<section><h2>Resolution stages</h2>
+<div class="scroll"><table><thead><tr><th>Stage</th><th>Zone</th><th>State</th><th>Servers contacted</th><th>Note</th></tr></thead><tbody>
+{% for s in result.observed_stages %}<tr{% if s.is_failure_point %} class="fail"{% endif %}><td>{{ s.title }}{% if s.is_failure_point %} <strong>{{ '◀ determined here' if s.state == 'warning' else '◀ failure point' }}</strong>{% endif %}</td><td>{{ s.zone }}</td><td>{{ badge(s.state) }}</td>
+<td>{% for a in s.servers %}<div>{{ a.server_name }}{% if a.server_ip and a.server_ip != a.server_name %} ({{ a.server_ip }}){% endif %}: {{ a.summary or a.status }}</div>{% else %}none{% endfor %}</td><td>{{ s.note }}</td></tr>{% endfor %}
+</tbody></table></div>
+<details><summary>Conceptual DNS sequence and the evidence for each step</summary>
+<div class="scroll"><table><thead><tr><th>Step</th><th>From</th><th>To</th><th>What happens in principle</th><th>Evidence here</th></tr></thead><tbody>
+{% for c in result.conceptual_stages %}<tr><td>{{ c.step }}</td><td>{{ c.source }}</td><td>{{ c.destination }}</td><td>{{ c.description }}</td><td>{{ c.evidence }}</td></tr>{% endfor %}
+</tbody></table></div></details>
+</section>
+
+{% if result.negative %}{% set n = result.negative %}
+<section><h2>Negative response</h2><dl class="facts">
+<div><dt>Name</dt><dd>{{ n.name }}</dd></div><div><dt>Responding server</dt><dd>{{ n.responder }} ({{ n.responder_ip }})</dd></div>
+<div><dt>SOA owner</dt><dd>{{ n.soa_owner or 'not included' }}</dd></div><div><dt>Negative caching TTL</dt><dd>{{ n.negative_ttl ~ ' s' if n.negative_ttl is not none else 'not determinable' }}</dd></div>
+<div><dt>Observed</dt><dd>{{ n.observed_at }}</dd></div></dl>{% if n.soa %}<p class="mono muted">{{ n.soa }}</p>{% endif %}</section>{% endif %}
+
+<section><h2>DNS records</h2>
+<div class="scroll"><table><thead><tr><th>Type</th><th>Status</th><th>Response code</th><th>Hostname</th><th>Value</th><th>TTL</th></tr></thead>
+{% for t in record_order %}{% set rs = result.records[t] %}<tbody>
+{% for r in rs.records %}<tr>{% if loop.first %}<th scope="rowgroup" rowspan="{{ rs.records|length }}">{{ t }}</th><td rowspan="{{ rs.records|length }}">{{ badge(rs.status) }}{% if rs.note %}<div class="muted small">{{ rs.note }}</div>{% endif %}</td><td rowspan="{{ rs.records|length }}">{{ rs.rcode }}</td>{% endif %}<td class="mono">{{ r.hostname }}</td><td class="mono value">{{ r.value }}</td><td>{{ r.ttl if t not in ['PTR','NSEC','NSEC3'] else '–' }}</td></tr>
+{% else %}<tr><th scope="row">{{ t }}</th><td>{{ badge(rs.status) }}</td><td>{{ rs.rcode }}</td><td colspan="3" class="muted">{{ rs.note }}</td></tr>{% endfor %}
+</tbody>{% endfor %}</table></div></section>
+
+{% if result.cname_chain %}<section><h2>CNAME chain</h2><ol class="chain">
+{% for h in result.cname_chain %}<li><span class="mono">{{ h.hostname }}</span> {{ badge(h.status) }}{% if h.ttl is not none %} <span class="muted">TTL {{ h.ttl }}</span>{% endif %}{% if h.ips %}<div class="mono small">{{ h.ips|join(', ') }}</div>{% endif %}{% if h.note %}<div class="muted small">{{ h.note }}</div>{% endif %}</li>{% endfor %}</ol></section>{% endif %}
+
+<section><h2>Nameservers and delegation</h2>{% set g = result.delegation %}
+{% if g.nameservers %}<p>Zone <span class="mono">{{ g.zone }}</span>, delegated from <span class="mono">{{ g.parent_zone }}</span>.
+{% if g.consistent is none %}Parent and child NS records could not be compared.{% elif g.consistent %}Parent and child NS records match.{% else %}<strong>Parent and child NS records differ.</strong>{% if g.only_in_parent %} Only at the parent: {{ g.only_in_parent|join(', ') }}.{% endif %}{% if g.only_in_child %} Only in the child zone: {{ g.only_in_child|join(', ') }}.{% endif %}{% endif %}</p>
+<div class="scroll"><table><thead><tr><th>Nameserver</th><th>Addresses</th><th>Direct check</th><th>Authoritative</th><th>SOA serial</th><th>Time</th><th>Provider (inferred from name)</th></tr></thead><tbody>
+{% for n in g.nameservers %}<tr><td class="mono">{{ n.hostname }}</td><td class="mono small">{{ n.ips|join(', ') }}</td><td>{{ badge(n.status) }}{% if n.note %}<div class="muted small">{{ n.note }}</div>{% endif %}</td><td>{{ {true:'yes',false:'no'}.get(n.authoritative,'unknown') }}</td><td>{{ n.soa_serial if n.soa_serial is not none else '–' }}</td><td>{{ '%.0f ms'|format(n.duration_ms) if n.duration_ms is not none else '–' }}</td><td>{{ n.provider or 'not identified' }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}{% if g.note %}<p class="muted">{{ g.note }}</p>{% endif %}</section>
+
+<section><h2>IP addresses and networks</h2>
+{% if result.ip_info %}<div class="scroll"><table><thead><tr><th colspan="2">From DNS</th><th colspan="5">From third-party registries (not DNS)</th></tr><tr><th>Address</th><th>Reverse DNS</th><th>ASN</th><th>Organisation</th><th>Prefix</th><th>Network</th><th>Lookup</th></tr></thead><tbody>
+{% for i in result.ip_info %}<tr><td class="mono">{{ i.ip }}{% if i.scope != 'global' %} <span class="muted">({{ i.scope }})</span>{% endif %}</td><td class="mono small">{{ i.ptr|join(', ') or i.ptr_status|replace('_',' ') }}</td><td>{{ i.asn or '–' }}</td><td>{{ i.as_org or '–' }}</td><td class="mono small">{{ i.prefix or '–' }}</td><td>{{ i.network_name or '–' }}{% if i.network_owner %} <span class="muted small">{{ i.network_owner }}</span>{% endif %}</td><td>{{ i.intel_status }}</td></tr>{% endfor %}
+</tbody></table></div><p class="muted">An address may be shared by many websites through a CDN, cloud or hosting provider. The network owner is not necessarily the website owner.</p>
+{% else %}<p class="muted">No address was resolved, so there is nothing to look up.</p>{% endif %}</section>
+
+<section><h2>DNSSEC</h2>{% set s = result.dnssec %}
+<p>{{ s.summary }}</p>
+<dl class="facts"><div><dt>Configured</dt><dd>{{ s.configured }}</dd></div><div><dt>Validation</dt><dd>{{ badge(s.validation) }}</dd></div>
+<div><dt>Resolver set AD flag</dt><dd>{{ {true:'yes',false:'no'}.get(s.resolver_ad_flag,'unknown') }}</dd></div>
+<div><dt>Records</dt><dd>DS {{ s.ds|length }}, DNSKEY {{ s.dnskey|length }}, RRSIG {{ s.rrsig|length }}, NSEC {{ s.nsec|length }}, NSEC3 {{ s.nsec3|length }}</dd></div></dl>
+{% if s.servfail_cause %}<p><strong>SERVFAIL cause:</strong> {{ s.servfail_cause }}</p>{% endif %}
+{% if s.chain %}<div class="scroll"><table><thead><tr><th>Link in the chain of trust</th><th>State</th><th>Detail</th></tr></thead><tbody>{% for l in s.chain %}<tr><td class="mono">{{ l.zone }}</td><td>{{ badge(l.state) }}</td><td>{{ l.detail }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% if s.dnskey or s.ds %}<details><summary>Key and signature details</summary><ul class="mono small">{% for x in s.ds %}<li>DS {{ x }}</li>{% endfor %}{% for x in s.dnskey %}<li>DNSKEY {{ x }}</li>{% endfor %}{% for x in s.rrsig %}<li>RRSIG {{ x }}</li>{% endfor %}</ul></details>{% endif %}</section>
+
+<section><h2>Subdomains</h2><p class="muted">{{ result.subdomain_note }}</p>
+{% if result.subdomains %}<div class="scroll"><table><thead><tr><th>Name</th><th>How it was found</th><th>Verified in DNS</th><th>Addresses</th></tr></thead><tbody>
+{% for x in result.subdomains %}<tr><td class="mono">{{ x.hostname }}</td><td>{{ {'dns-data':'seen in DNS data','certificate-transparency':'certificate log','guessed':'common name guess'}[x.origin] }}</td><td>{% if x.verified %}yes{% else %}no ({{ x.status }}){% endif %}{% if x.note %} <span class="muted small">{{ x.note }}</span>{% endif %}</td><td class="mono small">{{ x.ips|join(', ') }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}</section>
+
+<section><h2>Resolution timeline</h2><p class="muted">Times are UTC. Each sent or received row is a real exchange.</p>
+<div class="scroll"><table><thead><tr><th>Time</th><th>Component</th><th>Query</th><th>Result</th></tr></thead><tbody>
+{% for e in result.timeline %}<tr><td class="mono">{{ e.time|clock }}</td><td>{{ e.component }}</td><td class="mono">{{ e.query }}</td><td class="{{ 'good' if e.ok else 'bad' if e.ok == false else '' }} text">{{ e.result }}</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section><h2>Query log</h2>
+{% if result.query_log %}<details><summary>{{ result.query_log|length }} queries. Open a row for details.</summary>
+<div class="log"><div class="logrow head"><span>#</span><span>Started</span><span>Purpose</span><span>Query</span><span>Server</span><span>Duration</span><span>Result</span></div>
+{% for q in result.query_log %}<details class="entry"><summary class="logrow"><span>{{ q.seq }}</span><span class="mono">{{ q.started_at|clock }}</span><span>{{ q.purpose }}</span><span class="mono">{{ q.qtype }} {{ q.qname }}</span><span class="mono">{{ q.server_name }}</span><span>{{ '%.0f'|format(q.duration_ms) }} ms</span><span>{{ badge(q.status) }}</span></summary>
+<dl class="facts"><div><dt>Server</dt><dd>{{ q.component }}, {{ q.server_ip }}</dd></div><div><dt>Completed</dt><dd>{{ q.completed_at|clock }}</dd></div><div><dt>Attempt</dt><dd>{{ q.attempt }} of {{ q.max_attempts }}, timeout {{ q.timeout_s }} s</dd></div><div><dt>Kind</dt><dd>{{ 'recursive (RD=1)' if q.recursion_desired else 'iterative (RD=0)' }}, {{ q.transport }}</dd></div><div><dt>Response code</dt><dd>{{ q.rcode or 'none' }}</dd></div><div><dt>Flags</dt><dd>{{ q.flags or '–' }}</dd></div><div><dt>Detail</dt><dd>{{ q.detail }}</dd></div></dl>
+{% if q.answers %}<ul class="mono small">{% for a in q.answers %}<li>{{ a }}</li>{% endfor %}</ul>{% endif %}</details>{% endfor %}</div></details>
+{% else %}<p class="muted">No DNS query was sent.</p>{% endif %}</section>
+{% endif %}
+</main>
+</body>
+</html>

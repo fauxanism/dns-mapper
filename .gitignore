@@ -1,0 +1,8 @@
+venv/
+__pycache__/
+.env
+.pytest_cache/
+exports/*.json
+static/generated/*
+!.gitkeep
+.DS_Store
